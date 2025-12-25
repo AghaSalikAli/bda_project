@@ -1,0 +1,11 @@
+# Custom Spark Master image with Python dependencies
+FROM bde2020/spark-master:3.0.0-hadoop3.2
+
+# Install Python 3 dependencies for Spark jobs
+RUN pip3 install --no-cache-dir \
+    redis==5.0.8 \
+    pymongo==3.13.0
+
+# Set Python 3 as default for PySpark
+ENV PYSPARK_PYTHON=python3
+ENV PYSPARK_DRIVER_PYTHON=python3
