@@ -32,8 +32,7 @@ def check_archive_needed(**context):
     
     stats = db.command("dbStats")
     size_mb = stats.get('dataSize', 0) / (1024 * 1024)
-    # TESTING: Lowered threshold from 300 MB to 2 MB for testing archiving process
-    threshold_mb = 2
+    threshold_mb = 300
     
     logging.info(f"Current size: {size_mb:.2f} MB, Threshold: {threshold_mb} MB")
     
