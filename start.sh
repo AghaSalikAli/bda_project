@@ -17,7 +17,7 @@ docker-compose up -d
 
 echo ""
 echo "Waiting for services to initialize..."
-sleep 30
+sleep 60
 
 # Check service status
 echo ""

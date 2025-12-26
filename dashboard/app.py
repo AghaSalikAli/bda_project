@@ -40,48 +40,6 @@ def get_cached_data(key, default=None):
         return default
 
 
-def calculate_live_kpis():
-    """Calculate KPIs directly from MongoDB"""
-    try:
-        pipeline = [
-            {
-                '$group': {
-                    '_id': None,
-                    'total_revenue': {'$sum': '$total_amount'},
-                    'total_orders': {'$sum': 1},
-                    'total_profit': {'$sum': '$estimated_profit'},
-                    'avg_order_value': {'$avg': '$total_amount'},
-                    'total_items': {'$sum': '$total_items'},
-                    'total_discount': {'$sum': '$total_discount'}
-                }
-            }
-        ]
-        
-        result = list(db['fact_orders'].aggregate(pipeline))
-        
-        if result:
-            kpis = result[0]
-            kpis.pop('_id', None)
-            # Round values
-            for key in kpis:
-                if isinstance(kpis[key], float):
-                    kpis[key] = round(kpis[key], 2)
-            return kpis
-        
-        return {
-            'total_revenue': 0,
-            'total_orders': 0,
-            'total_profit': 0,
-            'avg_order_value': 0,
-            'total_items': 0,
-            'total_discount': 0
-        }
-        
-    except Exception as e:
-        print(f"Error calculating KPIs: {e}")
-        return {}
-
-
 # ============ REST API ENDPOINTS ============
 
 @app.route('/')
@@ -101,271 +59,257 @@ def health():
 
 @app.route('/api/kpis/summary')
 def get_summary_kpis():
-    """Get summary KPIs"""
-    # Try cache first
-    cached = get_cached_data('bi:summary')
-    if cached:
-        return jsonify(cached)
+    """Get summary KPIs from Spark"""
+    # Get Spark results
+    revenue_metrics = get_cached_data('spark:revenue_metrics')
+    profit_metrics = get_cached_data('spark:profit_metrics')
     
-    # Calculate live
-    kpis = calculate_live_kpis()
-    return jsonify(kpis)
+    if revenue_metrics and profit_metrics:
+        # Combine Spark results
+        summary = {
+            'total_revenue': float(revenue_metrics.get('total_revenue', 0)),
+            'total_orders': int(revenue_metrics.get('total_orders', 0)),
+            'avg_order_value': float(revenue_metrics.get('avg_order_value', 0)),
+            'total_profit': float(profit_metrics.get('total_profit', 0)),
+            'total_discount': float(profit_metrics.get('total_discounts', 0)),
+            'total_shipping': float(revenue_metrics.get('total_shipping', 0)),
+            'total_items': int(revenue_metrics.get('total_items', 0))
+        }
+        print(f"Summary KPIs - total_items: {summary['total_items']}")
+        return jsonify(summary)
+    
+    return jsonify({'error': 'Spark data not available'}), 503
 
 
 @app.route('/api/kpis/revenue-by-region')
 def get_revenue_by_region():
-    """Get revenue breakdown by region"""
-    cached = get_cached_data('bi:regional_performance')
-    if cached:
-        return jsonify(cached)
+    """Get revenue breakdown by region from Spark"""
+    spark_data = get_cached_data('spark:revenue_by_region')
+    if spark_data:
+        result = [{
+            '_id': item.get('customer_region'),
+            'revenue': item.get('revenue'),
+            'orders': item.get('orders'),
+            'avg_order': item.get('avg_order')
+        } for item in spark_data]
+        return jsonify(result)
     
-    # Calculate live
-    pipeline = [
-        {
-            '$group': {
-                '_id': '$customer_region',
-                'revenue': {'$sum': '$total_amount'},
-                'orders': {'$sum': 1},
-                'profit': {'$sum': '$estimated_profit'},
-                'avg_order': {'$avg': '$total_amount'}
-            }
-        }
-    ]
-    
-    result = list(db['fact_orders'].aggregate(pipeline))
-    return jsonify(result)
+    return jsonify({'error': 'Spark data not available'}), 503
 
 
 @app.route('/api/kpis/revenue-by-segment')
 def get_revenue_by_segment():
-    """Get revenue breakdown by customer segment"""
-    cached = get_cached_data('bi:segment_distribution')
-    if cached:
-        return jsonify(cached)
+    """Get revenue breakdown by customer segment from Spark"""
+    spark_data = get_cached_data('spark:profit_by_segment')
+    if spark_data:
+        result = [{
+            '_id': item.get('customer_segment', 'Unknown'),
+            'count': item.get('orders', 0),
+            'revenue': item.get('revenue', 0),
+            'profit': item.get('profit', 0)
+        } for item in spark_data]
+        return jsonify(result)
     
-    pipeline = [
-        {
-            '$group': {
-                '_id': '$customer_segment',
-                'count': {'$sum': 1},
-                'revenue': {'$sum': '$total_amount'},
-                'profit': {'$sum': '$estimated_profit'}
-            }
-        }
-    ]
-    
-    result = list(db['fact_orders'].aggregate(pipeline))
-    return jsonify(result)
+    return jsonify({'error': 'Spark data not available'}), 503
 
 
 @app.route('/api/kpis/revenue-trend')
 def get_revenue_trend():
-    """Get hourly revenue trend"""
-    cached = get_cached_data('bi:revenue_trend')
-    if cached:
-        return jsonify(cached)
+    """Get hourly revenue trend from Spark"""
+    spark_data = get_cached_data('spark:hourly_revenue')
+    if spark_data:
+        result = [{
+            '_id': str(item.get('order_hour', 0)),
+            'revenue': item.get('revenue', 0),
+            'orders': item.get('orders', 0)
+        } for item in spark_data]
+        return jsonify(result)
     
-    pipeline = [
-        {
-            '$group': {
-                '_id': {'$substr': ['$order_timestamp', 0, 13]},
-                'revenue': {'$sum': '$total_amount'},
-                'orders': {'$sum': 1}
-            }
-        },
-        {'$sort': {'_id': 1}},
-        {'$limit': 24}
-    ]
-    
-    result = list(db['fact_orders'].aggregate(pipeline))
-    return jsonify(result)
+    return jsonify({'error': 'Spark data not available'}), 503
 
 
 @app.route('/api/kpis/top-products')
 def get_top_products():
-    """Get top selling products"""
-    cached = get_cached_data('bi:top_products')
-    if cached:
-        return jsonify(cached)
+    """Get top selling products from Spark"""
+    spark_data = get_cached_data('spark:top_products')
+    if spark_data:
+        result = [{
+            '_id': item.get('product_name'),
+            'total_sold': item.get('total_sold', 0),
+            'revenue': item.get('total_revenue', 0)
+        } for item in spark_data]
+        return jsonify(result)
     
-    pipeline = [
-        {'$unwind': '$order_items'},
-        {
-            '$group': {
-                '_id': '$order_items.product_name',
-                'revenue': {'$sum': '$order_items.line_total'},
-                'quantity': {'$sum': '$order_items.quantity'}
-            }
-        },
-        {'$sort': {'revenue': -1}},
-        {'$limit': 10}
-    ]
-    
-    result = list(db['fact_orders'].aggregate(pipeline))
-    return jsonify(result)
+    return jsonify({'error': 'Spark data not available'}), 503
 
 
 @app.route('/api/kpis/shipping-analysis')
 def get_shipping_analysis():
-    """Get shipping method analysis"""
-    cached = get_cached_data('bi:shipping_analysis')
-    if cached:
-        return jsonify(cached)
+    """Get shipping method analysis from Spark"""
+    spark_data = get_cached_data('spark:shipping_analysis')
+    if spark_data:
+        result = [{
+            '_id': item.get('shipping_method', 'Unknown'),
+            'orders': item.get('orders', 0),
+            'avg_cost': item.get('avg_shipping_cost', 0),
+            'total_revenue': 0,
+            'total_weight': item.get('total_weight', 0)
+        } for item in spark_data]
+        return jsonify(result)
     
-    pipeline = [
-        {
-            '$group': {
-                '_id': '$shipping_method',
-                'orders': {'$sum': 1},
-                'avg_cost': {'$avg': '$shipping_cost'},
-                'total_revenue': {'$sum': '$total_amount'}
-            }
-        }
-    ]
-    
-    result = list(db['fact_orders'].aggregate(pipeline))
-    return jsonify(result)
+    return jsonify({'error': 'Spark data not available'}), 503
 
 
 @app.route('/api/kpis/hourly-pattern')
 def get_hourly_pattern():
-    """Get order patterns by hour"""
-    pipeline = [
-        {
-            '$group': {
-                '_id': '$order_hour',
-                'orders': {'$sum': 1},
-                'revenue': {'$sum': '$total_amount'}
-            }
-        },
-        {'$sort': {'_id': 1}}
-    ]
+    """Get order patterns by hour from Spark"""
+    spark_data = get_cached_data('spark:hourly_revenue')
+    if spark_data:
+        result = [{
+            '_id': int(item.get('order_hour', 0)),
+            'orders': item.get('orders', 0),
+            'revenue': item.get('revenue', 0)
+        } for item in spark_data]
+        return jsonify(result)
     
-    result = list(db['fact_orders'].aggregate(pipeline))
-    return jsonify(result)
+    return jsonify({'error': 'Spark data not available'}), 503
 
 
 @app.route('/api/kpis/payment-distribution')
 def get_payment_distribution():
-    """Get payment method distribution"""
-    pipeline = [
-        {
-            '$group': {
-                '_id': {
-                    'type': '$payment_type',
-                    'provider': '$payment_provider'
-                },
-                'count': {'$sum': 1},
-                'revenue': {'$sum': '$total_amount'}
-            }
-        },
-        {'$sort': {'count': -1}}
-    ]
+    """Get payment method distribution from Spark"""
+    spark_data = get_cached_data('spark:payment_distribution')
+    if spark_data:
+        result = [{
+            '_id': {'type': item.get('payment_type'), 'provider': None},
+            'count': item.get('transactions'),
+            'revenue': item.get('revenue')
+        } for item in spark_data]
+        return jsonify(result)
     
-    result = list(db['fact_orders'].aggregate(pipeline))
-    return jsonify(result)
+    return jsonify({'error': 'Spark data not available'}), 503
 
 
 @app.route('/api/kpis/warehouse-performance')
 def get_warehouse_performance():
-    """Get warehouse fulfillment performance"""
-    pipeline = [
-        {
-            '$group': {
-                '_id': '$warehouse_name',
-                'orders': {'$sum': 1},
-                'revenue': {'$sum': '$total_amount'},
-                'weight': {'$sum': '$total_weight_kg'}
-            }
-        },
-        {'$sort': {'orders': -1}}
-    ]
+    """Get warehouse fulfillment performance from Spark"""
+    spark_data = get_cached_data('spark:warehouse_metrics')
+    if spark_data:
+        result = [{
+            '_id': item.get('warehouse_name', 'Unknown'),
+            'orders': item.get('orders_fulfilled', 0),
+            'revenue': item.get('revenue', 0),
+            'weight': item.get('total_weight', 0)
+        } for item in spark_data]
+        return jsonify(result)
     
-    result = list(db['fact_orders'].aggregate(pipeline))
-    return jsonify(result)
+    return jsonify({'error': 'Spark data not available'}), 503
 
 
 @app.route('/api/orders/recent')
 def get_recent_orders():
-    """Get recent orders for live feed"""
-    orders = list(db['fact_orders'].find(
-        {},
-        {
-            '_id': 0,
-            'order_id': 1,
-            'customer_name': 1,
-            'total_amount': 1,
-            'order_status': 1,
-            'customer_region': 1,
-            'order_timestamp': 1
-        }
-    ).sort('order_timestamp', -1).limit(10))
+    """Get recent orders for live feed from Spark"""
+    spark_data = get_cached_data('spark:recent_orders')
+    if spark_data:
+        return jsonify(spark_data[:10])  # Limit to 10 for display
     
-    return jsonify(orders)
+    return jsonify({'error': 'Spark data not available'}), 503
 
 
-@app.route('/api/inventory/status')
-def get_inventory_status():
-    """Get current inventory status"""
-    pipeline = [
-        {
-            '$group': {
-                '_id': '$warehouse_name',
-                'total_stock': {'$sum': '$current_stock'},
-                'total_value': {'$sum': '$stock_value'},
-                'low_stock_items': {
-                    '$sum': {'$cond': [
-                        {'$lt': ['$current_stock', '$reorder_point']},
-                        1, 0
-                    ]}
-                }
-            }
-        }
-    ]
-    
-    result = list(db['fact_inventory'].aggregate(pipeline))
-    return jsonify(result)
+@app.route('/api/kpis/olap-region-time-segment')
+def get_olap_region_time_segment():
+    """Get OLAP cube: Region x Time x Segment"""
+    spark_data = get_cached_data('spark:olap_region_time_segment')
+    if spark_data:
+        return jsonify(spark_data[:50])  # Top 50 for performance
+    return jsonify({'error': 'Spark data not available'}), 503
 
 
-@app.route('/api/reviews/summary')
-def get_reviews_summary():
-    """Get reviews summary"""
-    pipeline = [
-        {
-            '$group': {
-                '_id': None,
-                'total_reviews': {'$sum': 1},
-                'avg_rating': {'$avg': '$rating'},
-                'avg_sentiment': {'$avg': '$sentiment_score'}
-            }
-        }
-    ]
-    
-    result = list(db['fact_reviews'].aggregate(pipeline))
-    if result:
-        result[0].pop('_id', None)
-        return jsonify(result[0])
-    
-    return jsonify({})
+@app.route('/api/kpis/olap-shipping-payment')
+def get_olap_shipping_payment():
+    """Get OLAP cube: Shipping x Payment x Region"""
+    spark_data = get_cached_data('spark:olap_shipping_payment')
+    if spark_data:
+        return jsonify(spark_data)
+    return jsonify({'error': 'Spark data not available'}), 503
+
+
+@app.route('/api/kpis/high-value-orders')
+def get_high_value_orders():
+    """Get high-value orders analysis"""
+    spark_data = get_cached_data('spark:high_value_analysis')
+    if spark_data:
+        return jsonify(spark_data)
+    return jsonify({'error': 'Spark data not available'}), 503
+
+
+@app.route('/api/kpis/daily-pattern')
+def get_daily_pattern():
+    """Get daily order pattern"""
+    spark_data = get_cached_data('spark:daily_pattern')
+    if spark_data:
+        return jsonify(spark_data)
+    return jsonify({'error': 'Spark data not available'}), 503
 
 
 @app.route('/api/system/status')
 def get_system_status():
-    """Get system status including data size"""
+    """Get system status from Spark metrics only"""
     try:
-        stats = db.command("dbStats")
+        # Get Spark status only - no MongoDB queries
+        spark_status = get_cached_data('spark:last_run')
+        spark_available = spark_status is not None
         
-        return jsonify({
-            'data_size_mb': round(stats.get('dataSize', 0) / (1024 * 1024), 2),
-            'storage_size_mb': round(stats.get('storageSize', 0) / (1024 * 1024), 2),
-            'collections': stats.get('collections', 0),
-            'orders_count': db['fact_orders'].count_documents({}),
-            'inventory_count': db['fact_inventory'].count_documents({}),
-            'reviews_count': db['fact_reviews'].count_documents({}),
+        response = {
+            'spark_analytics_available': spark_available,
             'last_updated': datetime.now().isoformat()
-        })
+        }
+        
+        # Add Spark status info if available
+        if spark_status:
+            response['spark_last_run'] = spark_status.get('timestamp')
+            response['spark_total_orders_processed'] = spark_status.get('total_orders')
+            response['spark_total_revenue'] = spark_status.get('total_revenue')
+            response['spark_total_profit'] = spark_status.get('total_profit')
+        
+        return jsonify(response)
     except Exception as e:
         return jsonify({'error': str(e)})
+
+
+@app.route('/api/spark/status')
+def get_spark_status():
+    """Get Spark analytics job status and available datasets"""
+    spark_keys = [
+        'spark:last_run',
+        'spark:revenue_metrics',
+        'spark:profit_metrics',
+        'spark:revenue_by_region',
+        'spark:profit_by_segment',
+        'spark:hourly_revenue',
+        'spark:daily_pattern',
+        'spark:warehouse_metrics',
+        'spark:shipping_analysis',
+        'spark:payment_distribution',
+        'spark:top_products',
+        'spark:recent_orders',
+        'spark:olap_region_time_segment',
+        'spark:olap_shipping_payment',
+        'spark:high_value_analysis'
+    ]
+    
+    available_datasets = {}
+    for key in spark_keys:
+        data = get_cached_data(key)
+        available_datasets[key.replace('spark:', '')] = data is not None
+    
+    last_run = get_cached_data('spark:last_run')
+    
+    return jsonify({
+        'spark_available': last_run is not None,
+        'last_run_info': last_run,
+        'available_datasets': available_datasets
+    })
 
 
 # ============ WEBSOCKET HANDLERS ============
@@ -374,9 +318,28 @@ def get_system_status():
 def handle_connect():
     """Handle new WebSocket connection"""
     print('Client connected')
+    
+    # Get Spark data
+    revenue_metrics = get_cached_data('spark:revenue_metrics')
+    profit_metrics = get_cached_data('spark:profit_metrics')
+    
+    if revenue_metrics and profit_metrics:
+        kpis = {
+            'total_revenue': float(revenue_metrics.get('total_revenue', 0)),
+            'total_orders': int(revenue_metrics.get('total_orders', 0)),
+            'avg_order_value': float(revenue_metrics.get('avg_order_value', 0)),
+            'total_profit': float(profit_metrics.get('total_profit', 0)),
+            'total_discount': float(profit_metrics.get('total_discounts', 0)),
+            'total_shipping': float(revenue_metrics.get('total_shipping', 0)),
+            'total_items': int(revenue_metrics.get('total_items', 0)),
+            'source': 'spark'
+        }
+    else:
+        kpis = {'error': 'Spark data not available', 'source': 'none'}
+    
     # Send initial data
     emit('initial_data', {
-        'kpis': calculate_live_kpis(),
+        'kpis': kpis,
         'timestamp': datetime.now().isoformat()
     })
 
@@ -390,8 +353,26 @@ def handle_disconnect():
 @socketio.on('request_update')
 def handle_update_request():
     """Handle manual update request"""
+    # Get Spark data
+    revenue_metrics = get_cached_data('spark:revenue_metrics')
+    profit_metrics = get_cached_data('spark:profit_metrics')
+    
+    if revenue_metrics and profit_metrics:
+        kpis = {
+            'total_revenue': float(revenue_metrics.get('total_revenue', 0)),
+            'total_orders': int(revenue_metrics.get('total_orders', 0)),
+            'avg_order_value': float(revenue_metrics.get('avg_order_value', 0)),
+            'total_profit': float(profit_metrics.get('total_profit', 0)),
+            'total_discount': float(profit_metrics.get('total_discounts', 0)),
+            'total_shipping': float(revenue_metrics.get('total_shipping', 0)),
+            'total_items': int(revenue_metrics.get('total_items', 0)),
+            'source': 'spark'
+        }
+    else:
+        kpis = {'error': 'Spark data not available', 'source': 'none'}
+    
     emit('data_update', {
-        'kpis': calculate_live_kpis(),
+        'kpis': kpis,
         'timestamp': datetime.now().isoformat()
     })
 
@@ -402,14 +383,30 @@ def background_updater():
         try:
             time.sleep(60)  # Update every minute
             
-            kpis = calculate_live_kpis()
+            # Get Spark data
+            revenue_metrics = get_cached_data('spark:revenue_metrics')
+            profit_metrics = get_cached_data('spark:profit_metrics')
+            
+            if revenue_metrics and profit_metrics:
+                kpis = {
+                    'total_revenue': float(revenue_metrics.get('total_revenue', 0)),
+                    'total_orders': int(revenue_metrics.get('total_orders', 0)),
+                    'avg_order_value': float(revenue_metrics.get('avg_order_value', 0)),
+                    'total_profit': float(profit_metrics.get('total_profit', 0)),
+                    'total_discount': float(profit_metrics.get('total_discounts', 0)),
+                    'total_shipping': float(revenue_metrics.get('total_shipping', 0)),
+                    'total_items': int(revenue_metrics.get('total_items', 0)),
+                    'source': 'spark'
+                }
+            else:
+                kpis = {'error': 'Spark data not available', 'source': 'none'}
             
             socketio.emit('data_update', {
                 'kpis': kpis,
                 'timestamp': datetime.now().isoformat()
             })
             
-            print(f"Pushed update at {datetime.now()}")
+            print(f"Pushed update at {datetime.now()} (source: {kpis.get('source', 'unknown')})")
             
         except Exception as e:
             print(f"Error in background updater: {e}")

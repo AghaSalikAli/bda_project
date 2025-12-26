@@ -417,7 +417,6 @@ bda_project/
 │   └── requirements.txt
 ├── spark/
 │   └── jobs/
-│       ├── kpi_analytics.py          # Spark analytics job (local)
 │       └── kpi_analytics_cluster.py  # Spark analytics job (cluster)
 ├── dashboard/
 │   ├── app.py                  # Flask API

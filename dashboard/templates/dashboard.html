@@ -195,6 +195,38 @@
             color: #000;
         }
 
+        .order-status.confirmed {
+            background: #a855f7;
+            color: #fff;
+        }
+
+        .data-table {
+            overflow-x: auto;
+            font-size: 0.9rem;
+        }
+
+        .data-table table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        .data-table th {
+            background: rgba(0, 210, 255, 0.2);
+            padding: 12px;
+            text-align: left;
+            font-weight: 600;
+            border-bottom: 2px solid rgba(0, 210, 255, 0.5);
+        }
+
+        .data-table td {
+            padding: 10px 12px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .data-table tr:hover {
+            background: rgba(255, 255, 255, 0.05);
+        }
+
         .system-status {
             display: flex;
             justify-content: space-around;
@@ -311,35 +343,65 @@
     <!-- Charts Row 3 -->
     <div class="chart-row">
         <div class="chart-container">
-            <h3>🏆 Top Products</h3>
+            <h3>🏆 Top Products (Spark Analytics)</h3>
             <canvas id="productsChart"></canvas>
         </div>
 
-        <div class="orders-feed">
-            <h3>📝 Recent Orders (Live Feed)</h3>
-            <div id="ordersFeed">
-                <div class="loading">Loading orders...</div>
-            </div>
+        <div class="chart-container">
+            <h3>📅 Daily Order Pattern (Spark Analytics)</h3>
+            <canvas id="dailyPatternChart"></canvas>
         </div>
     </div>
 
-    <!-- System Status -->
+    <!-- Charts Row 4: Warehouse & Payment -->
+    <div class="chart-row">
+        <div class="chart-container">
+            <h3>🏭 Warehouse Performance (Spark Analytics)</h3>
+            <canvas id="warehouseChart"></canvas>
+        </div>
+
+        <div class="chart-container">
+            <h3>💳 Payment Distribution (Spark Analytics)</h3>
+            <canvas id="paymentChart"></canvas>
+        </div>
+    </div>
+
+    <!-- OLAP Section -->
+    <div class="chart-container" style="margin-bottom: 20px;">
+        <h3>📊 OLAP Analysis: High-Value Orders (Orders > $200)</h3>
+        <div id="highValueTable" class="data-table"></div>
+    </div>
+
+    <div class="chart-container" style="margin-bottom: 20px;">
+        <h3>🔄 OLAP Cube: Region × Hour × Segment (Top 20)</h3>
+        <div id="olapCubeTable" class="data-table"></div>
+    </div>
+
+    <!-- Recent Orders Feed -->
+    <div class="orders-feed" style="max-width: 100%;">
+        <h3>📝 Recent Orders (Spark Processed)</h3>
+        <div id="ordersFeed">
+            <div class="loading">Loading orders...</div>
+        </div>
+    </div>
+
+    <!-- Spark System Status -->
     <div class="system-status">
         <div class="status-item">
-            <div class="label">Data Size</div>
-            <div class="value" id="dataSize">0 MB</div>
+            <div class="label">⚡ Spark Status</div>
+            <div class="value" id="sparkStatus">Active</div>
         </div>
         <div class="status-item">
-            <div class="label">Collections</div>
-            <div class="value" id="collections">0</div>
-        </div>
-        <div class="status-item">
-            <div class="label">Orders Count</div>
+            <div class="label">📊 Orders Processed</div>
             <div class="value" id="ordersCount">0</div>
         </div>
         <div class="status-item">
-            <div class="label">Inventory Records</div>
-            <div class="value" id="inventoryCount">0</div>
+            <div class="label">💰 Total Revenue</div>
+            <div class="value" id="systemRevenue">$0</div>
+        </div>
+        <div class="status-item">
+            <div class="label">🕐 Last Spark Run</div>
+            <div class="value" id="lastSparkRun">--</div>
         </div>
     </div>
 
@@ -347,7 +409,7 @@
 
     <script>
         // Initialize charts
-        let regionChart, segmentChart, hourlyChart, shippingChart, productsChart;
+        let regionChart, segmentChart, hourlyChart, shippingChart, productsChart, dailyPatternChart, warehouseChart, paymentChart;
 
         const chartColors = {
             primary: '#00d2ff',
@@ -357,7 +419,9 @@
             danger: '#ff6b6b',
             purple: '#a855f7',
             cyan: '#06b6d4',
-            pink: '#ec4899'
+            pink: '#ec4899',
+            orange: '#fb923c',
+            emerald: '#10b981'
         };
 
         // Format currency
@@ -530,8 +594,8 @@
                 data: {
                     labels: data.slice(0, 8).map(d => d._id.substring(0, 20)),
                     datasets: [{
-                        label: 'Revenue',
-                        data: data.slice(0, 8).map(d => d.revenue),
+                        label: 'Units Sold',
+                        data: data.slice(0, 8).map(d => d.total_sold),
                         backgroundColor: chartColors.success,
                         borderRadius: 5
                     }]
@@ -550,6 +614,119 @@
                         x: {
                             grid: { color: 'rgba(255,255,255,0.1)' },
                             ticks: { color: '#8892b0' }
+                        }
+                    }
+                }
+            });
+        }
+
+        // Initialize Daily Pattern Chart
+        function initDailyPatternChart(data) {
+            const ctx = document.getElementById('dailyPatternChart').getContext('2d');
+
+            if (dailyPatternChart) dailyPatternChart.destroy();
+
+            dailyPatternChart = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: data.map(d => d.order_day_of_week || d._id),
+                    datasets: [{
+                        label: 'Revenue',
+                        data: data.map(d => d.revenue),
+                        backgroundColor: chartColors.purple,
+                        borderRadius: 10
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: {
+                        legend: { display: false }
+                    },
+                    scales: {
+                        y: {
+                            ticks: {
+                                color: '#8892b0',
+                                callback: function (value) {
+                                    return '$' + value.toLocaleString();
+                                }
+                            },
+                            grid: { color: 'rgba(255,255,255,0.1)' }
+                        },
+                        x: {
+                            ticks: { color: '#fff' },
+                            grid: { display: false }
+                        }
+                    }
+                }
+            });
+        }
+
+        // Initialize Warehouse Chart
+        function initWarehouseChart(data) {
+            const ctx = document.getElementById('warehouseChart').getContext('2d');
+
+            if (warehouseChart) warehouseChart.destroy();
+
+            warehouseChart = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: data.map(d => d._id || d.warehouse_name),
+                    datasets: [{
+                        label: 'Orders Fulfilled',
+                        data: data.map(d => d.orders || d.orders_fulfilled),
+                        backgroundColor: chartColors.orange,
+                        borderRadius: 10
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: {
+                        legend: { display: false }
+                    },
+                    scales: {
+                        y: {
+                            ticks: { color: '#8892b0' },
+                            grid: { color: 'rgba(255,255,255,0.1)' }
+                        },
+                        x: {
+                            ticks: { color: '#fff' },
+                            grid: { display: false }
+                        }
+                    }
+                }
+            });
+        }
+
+        // Initialize Payment Chart
+        function initPaymentChart(data) {
+            const ctx = document.getElementById('paymentChart').getContext('2d');
+
+            if (paymentChart) paymentChart.destroy();
+
+            paymentChart = new Chart(ctx, {
+                type: 'doughnut',
+                data: {
+                    labels: data.map(d => d._id.type || d._id),
+                    datasets: [{
+                        data: data.map(d => d.count || d.transactions),
+                        backgroundColor: [
+                            chartColors.primary,
+                            chartColors.success,
+                            chartColors.warning,
+                            chartColors.purple,
+                            chartColors.pink,
+                            chartColors.cyan
+                        ],
+                        borderWidth: 2,
+                        borderColor: '#16213e'
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: {
+                        legend: {
+                            position: 'right',
+                            labels: { color: '#fff' }
                         }
                     }
                 }
@@ -581,12 +758,76 @@
             `).join('');
         }
 
-        // Update System Status
+        // Update OLAP High Value Table
+        function updateHighValueTable(data) {
+            const table = document.getElementById('highValueTable');
+
+            if (!data || data.length === 0) {
+                table.innerHTML = '<div class="loading">No high-value orders data available</div>';
+                return;
+            }
+
+            let html = '<table><thead><tr>' +
+                '<th>Segment</th><th>Region</th><th>High-Value Orders</th><th>Avg Value</th><th>Profit</th>' +
+                '</tr></thead><tbody>';
+
+            data.forEach(row => {
+                html += `<tr>
+                    <td>${row.customer_segment}</td>
+                    <td>${row.customer_region}</td>
+                    <td>${formatNumber(row.high_value_orders)}</td>
+                    <td>${formatCurrency(row.avg_value)}</td>
+                    <td>${formatCurrency(row.profit)}</td>
+                </tr>`;
+            });
+
+            html += '</tbody></table>';
+            table.innerHTML = html;
+        }
+
+        // Update OLAP Cube Table
+        function updateOLAPCubeTable(data) {
+            const table = document.getElementById('olapCubeTable');
+
+            if (!data || data.length === 0) {
+                table.innerHTML = '<div class="loading">No OLAP data available</div>';
+                return;
+            }
+
+            let html = '<table><thead><tr>' +
+                '<th>Region</th><th>Hour</th><th>Segment</th><th>Revenue</th><th>Profit</th><th>Orders</th><th>Items</th>' +
+                '</tr></thead><tbody>';
+
+            data.slice(0, 20).forEach(row => {
+                html += `<tr>
+                    <td>${row.customer_region}</td>
+                    <td>${row.order_hour}:00</td>
+                    <td>${row.customer_segment}</td>
+                    <td>${formatCurrency(row.revenue)}</td>
+                    <td>${formatCurrency(row.profit)}</td>
+                    <td>${formatNumber(row.orders)}</td>
+                    <td>${formatNumber(row.items)}</td>
+                </tr>`;
+            });
+
+            html += '</tbody></table>';
+            table.innerHTML = html;
+        }
+
+        // Update System Status (Spark only)
         function updateSystemStatus(data) {
-            document.getElementById('dataSize').textContent = `${data.data_size_mb} MB`;
-            document.getElementById('collections').textContent = data.collections;
-            document.getElementById('ordersCount').textContent = formatNumber(data.orders_count);
-            document.getElementById('inventoryCount').textContent = formatNumber(data.inventory_count);
+            const sparkStatus = data.spark_analytics_available ? 'Active' : 'Offline';
+            const statusColor = data.spark_analytics_available ? chartColors.success : chartColors.danger;
+
+            document.getElementById('sparkStatus').textContent = sparkStatus;
+            document.getElementById('sparkStatus').style.color = statusColor;
+            document.getElementById('ordersCount').textContent = formatNumber(data.spark_total_orders_processed || 0);
+            document.getElementById('systemRevenue').textContent = formatCurrency(data.spark_total_revenue || 0);
+
+            if (data.spark_last_run) {
+                const runTime = new Date(data.spark_last_run);
+                document.getElementById('lastSparkRun').textContent = runTime.toLocaleTimeString();
+            }
         }
 
         // Fetch all data
@@ -621,6 +862,31 @@
                 const productsRes = await fetch('/api/kpis/top-products');
                 const productsData = await productsRes.json();
                 if (productsData.length > 0) initProductsChart(productsData);
+
+                // Fetch Daily Pattern
+                const dailyRes = await fetch('/api/kpis/daily-pattern');
+                const dailyData = await dailyRes.json();
+                if (dailyData.length > 0) initDailyPatternChart(dailyData);
+
+                // Fetch Warehouse Performance
+                const warehouseRes = await fetch('/api/kpis/warehouse-performance');
+                const warehouseData = await warehouseRes.json();
+                if (warehouseData.length > 0) initWarehouseChart(warehouseData);
+
+                // Fetch Payment Distribution
+                const paymentRes = await fetch('/api/kpis/payment-distribution');
+                const paymentData = await paymentRes.json();
+                if (paymentData.length > 0) initPaymentChart(paymentData);
+
+                // Fetch OLAP: High Value Orders
+                const highValueRes = await fetch('/api/kpis/high-value-orders');
+                const highValueData = await highValueRes.json();
+                updateHighValueTable(highValueData);
+
+                // Fetch OLAP: Region x Time x Segment
+                const olapCubeRes = await fetch('/api/kpis/olap-region-time-segment');
+                const olapCubeData = await olapCubeRes.json();
+                updateOLAPCubeTable(olapCubeData);
 
                 // Fetch Recent Orders
                 const ordersRes = await fetch('/api/orders/recent');

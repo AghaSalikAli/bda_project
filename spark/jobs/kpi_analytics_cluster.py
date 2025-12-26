@@ -46,11 +46,13 @@ def calculate_revenue_kpis(df, redis_client):
         spark_round(avg("total_amount"), 2).alias("avg_order_value"),
         count("*").alias("total_orders"),
         spark_round(sum("shipping_cost"), 2).alias("total_shipping"),
-        spark_round(sum("tax_amount"), 2).alias("total_tax")
+        spark_round(sum("tax_amount"), 2).alias("total_tax"),
+        sum("total_items").cast("long").alias("total_items")
     ).collect()[0].asDict()
     
     save_to_redis(redis_client, "spark:revenue_metrics", revenue_metrics)
     print(f"Total Revenue: ${revenue_metrics['total_revenue']}")
+    print(f"Total Items: {revenue_metrics['total_items']}")
     
     # Revenue by region
     revenue_by_region = df.groupBy("customer_region") \
@@ -166,6 +168,52 @@ def calculate_shipping_kpis(df, redis_client):
     save_to_redis(redis_client, "spark:payment_distribution", df_to_list(payment_dist))
 
 
+def calculate_top_products(df, redis_client):
+    """Calculate top selling products"""
+    print("\n>>> Calculating Top Products...")
+    
+    # Explode order_items array to get individual products
+    from pyspark.sql.functions import explode
+    
+    products_df = df.select(
+        explode("order_items").alias("item")
+    ).select(
+        col("item.product_id").alias("product_id"),
+        col("item.product_name").alias("product_name"),
+        col("item.quantity").alias("quantity"),
+        col("item.line_total").alias("revenue")
+    )
+    
+    top_products = products_df.groupBy("product_id", "product_name") \
+        .agg(
+            sum("quantity").alias("total_sold"),
+            spark_round(sum("revenue"), 2).alias("total_revenue"),
+            count("*").alias("orders")
+        ) \
+        .orderBy(col("total_sold").desc()) \
+        .limit(10)
+    
+    top_products.show()
+    save_to_redis(redis_client, "spark:top_products", df_to_list(top_products))
+
+
+def calculate_recent_orders(df, redis_client):
+    """Get recent orders for live feed"""
+    print("\n>>> Getting Recent Orders...")
+    
+    recent = df.select(
+        "order_id",
+        "customer_name",
+        "total_amount",
+        "order_status",
+        "customer_region",
+        "order_timestamp"
+    ).orderBy(col("order_timestamp").desc()).limit(20)
+    
+    save_to_redis(redis_client, "spark:recent_orders", df_to_list(recent))
+    print(f"Saved {recent.count()} recent orders")
+
+
 def run_olap_queries(df, redis_client):
     """Run OLAP queries with multiple dimensions"""
     print("\n>>> Running OLAP Queries...")
@@ -265,6 +313,8 @@ def main():
         calculate_time_kpis(df, redis_client)
         calculate_warehouse_kpis(df, redis_client)
         calculate_shipping_kpis(df, redis_client)
+        calculate_top_products(df, redis_client)
+        calculate_recent_orders(df, redis_client)
         run_olap_queries(df, redis_client)
         
         # Save summary

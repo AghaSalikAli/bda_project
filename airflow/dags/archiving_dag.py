@@ -32,7 +32,8 @@ def check_archive_needed(**context):
     
     stats = db.command("dbStats")
     size_mb = stats.get('dataSize', 0) / (1024 * 1024)
-    threshold_mb = 300
+    # TESTING: Lowered threshold from 300 MB to 2 MB for testing archiving process
+    threshold_mb = 2
     
     logging.info(f"Current size: {size_mb:.2f} MB, Threshold: {threshold_mb} MB")
     
@@ -73,10 +74,23 @@ def prepare_archive_data(**context):
         'status': 'preparing'
     }
     
-    db['archive_metadata'].insert_one(metadata)
+    # Insert to MongoDB (this adds _id field with ObjectId)
+    db['archive_metadata'].insert_one(metadata.copy())
+    
+    # Push only serializable data to XCom (without MongoDB _id)
+    metadata_serializable = {
+        'archive_id': archive_id,
+        'timestamp': datetime.now().isoformat(),
+        'collections': {
+            'fact_orders': order_count,
+            'fact_inventory': inventory_count,
+            'fact_reviews': review_count
+        },
+        'status': 'preparing'
+    }
     
     context['ti'].xcom_push(key='archive_id', value=archive_id)
-    context['ti'].xcom_push(key='metadata', value=metadata)
+    context['ti'].xcom_push(key='metadata', value=metadata_serializable)
     
     logging.info(f"Archive prepared: {archive_id}")
     
@@ -119,31 +133,47 @@ def export_to_json(**context):
 
 
 def upload_to_hdfs(**context):
-    """Upload exported data to HDFS"""
-    import subprocess
+    """Upload exported data to HDFS using WebHDFS API"""
+    import requests
+    import os
     from datetime import datetime
     
     export_dir = context['ti'].xcom_pull(key='export_dir', task_ids='export_to_json')
     archive_id = context['ti'].xcom_pull(key='archive_id', task_ids='prepare_archive')
     
     hdfs_path = f'/archive/ecommerce/{archive_id}'
+    webhdfs_url = 'http://namenode:9870/webhdfs/v1'
     
     logging.info(f"Uploading to HDFS: {hdfs_path}")
     
-    # Create HDFS directory
     try:
-        subprocess.run([
-            'hdfs', 'dfs', '-mkdir', '-p', hdfs_path
-        ], check=True, capture_output=True)
+        # Create HDFS directory
+        mkdir_url = f'{webhdfs_url}{hdfs_path}?op=MKDIRS&user.name=airflow'
+        response = requests.put(mkdir_url)
+        response.raise_for_status()
+        logging.info(f"Created HDFS directory: {hdfs_path}")
         
-        # Upload files
-        subprocess.run([
-            'hdfs', 'dfs', '-put', f'{export_dir}/*', hdfs_path
-        ], check=True, capture_output=True)
+        # Upload each file
+        for filename in os.listdir(export_dir):
+            file_path = os.path.join(export_dir, filename)
+            if os.path.isfile(file_path):
+                # Create file on HDFS and get redirect location
+                create_url = f'{webhdfs_url}{hdfs_path}/{filename}?op=CREATE&user.name=airflow&overwrite=true'
+                response = requests.put(create_url, allow_redirects=False)
+                
+                if response.status_code == 307:
+                    # Follow redirect to datanode and upload file content
+                    redirect_url = response.headers['Location']
+                    with open(file_path, 'rb') as f:
+                        upload_response = requests.put(redirect_url, data=f)
+                        upload_response.raise_for_status()
+                    logging.info(f"Uploaded {filename} to HDFS")
+                else:
+                    response.raise_for_status()
         
-        logging.info(f"Successfully uploaded to {hdfs_path}")
+        logging.info(f"Successfully uploaded all files to {hdfs_path}")
         
-    except subprocess.CalledProcessError as e:
+    except Exception as e:
         logging.error(f"HDFS upload failed: {e}")
         # In demo mode, we'll continue anyway
         logging.info("Continuing in demo mode...")
